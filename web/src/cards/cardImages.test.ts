@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { awaitImageUrl, resetCardImageCache, cardKey, hasVigilance, hiddenFaceDownName, largeImageUrl } from './cardImages'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { awaitImageUrl, resetCardImageCache, cardKey, hasVigilance, hiddenFaceDownName, largeImageUrl, stableCardName, visibleCardName } from './cardImages'
 import { resetCardArtPreferences, setCardArtPreference } from './artPreferences'
-import type { CardView } from '../net/types'
+import { noteGameForArt } from './foreignCards'
+import type { CardView, GameView } from '../net/types'
 import { setScryfallPacing } from './scryfallClient'
 
 const card = {
@@ -117,11 +118,36 @@ describe('face-down and engine-owned images', () => {
     expect(cardKey({ name: 'Night', expansionSetCode: 'XMAGE', imageFileName: 'Night', imageNumber: 1, isToken: true } as unknown as CardView)).toBe('tvow/21#back')
   })
 
-  it('exposes the real name the engine reveals to the controller', () => {
+  it('BRD-69: exposes the real name only where the game lets the player look', () => {
+    // The engine labels a face-down card with how it got there (TokenRepository's six names) and
+    // hands the owner the real name after it: "Morph: Den Protector".
     expect(hiddenFaceDownName(faceDown())).toBe('Den Protector')
     expect(hiddenFaceDownName(faceDown({ name: 'Disguise: Unyielding Gatekeeper' }))).toBe('Unyielding Gatekeeper')
+    expect(hiddenFaceDownName(faceDown({ name: 'Manifest: Hidden Gem' }))).toBe('Hidden Gem')
+    expect(hiddenFaceDownName(faceDown({ name: 'Cloak: Hidden Gem' }))).toBe('Hidden Gem')
+    expect(hiddenFaceDownName(faceDown({ name: 'Foretell: Saw It Coming' }))).toBe('Saw It Coming')
     expect(hiddenFaceDownName(faceDown({ name: '' }))).toBeNull()
     expect(hiddenFaceDownName(faceDown({ faceDown: false }))).toBeNull()
+  })
+
+  it('BRD-69: the name on screen is the label, never the card, while the game hides it', () => {
+    expect(visibleCardName(faceDown({ name: 'Face Down: Lightning Bolt', imageFileName: 'Face Down' }))).toBe('Face Down')
+    expect(visibleCardName(faceDown({ name: 'Morph: Den Protector', imageFileName: 'Morph' }))).toBe('Morph: Den Protector')
+    expect(visibleCardName({ name: 'Lightning Bolt' } as never)).toBe('Lightning Bolt')
+    // a card with nothing to call it by is not named after what it is either
+    expect(visibleCardName(faceDown({ name: 'Hidden Gem', imageFileName: '' }))).toBe('?')
+    // the stable English name the slot keeps for readers follows the same decision
+    expect(stableCardName(faceDown({ name: 'Face Down: Lightning Bolt', imageFileName: 'Face Down' }))).toBe('Face Down')
+    expect(stableCardName({ name: 'Invasion of Zendikar', displayName: 'Invasion de Zendikar' } as never)).toBe('Invasion of Zendikar')
+  })
+
+  it('BRD-69: a card the engine only calls face down keeps its name to itself', () => {
+    // "Face Down" is the engine's generic label (XMAGE_IMAGE_NAME_FACE_DOWN_MANUAL): a card an
+    // opponent exiled face down, a creature turned face down by a spell. The owner is told what it
+    // is because `canShowAsControlled` is owner-or-controller, and nothing in the game says they
+    // may look at it.
+    expect(hiddenFaceDownName(faceDown({ name: 'Face Down: Lightning Bolt' }))).toBeNull()
+    expect(hiddenFaceDownName(faceDown({ name: 'Face Down' }))).toBeNull()
   })
 })
 
@@ -401,12 +427,33 @@ describe('card art preference', () => {
     resetCardArtPreferences()
   })
 
-  it('la preferencia del jugador gana a la impresión de la vista, también en cartas del rival', () => {
+  afterEach(() => {
+    noteGameForArt(null)
+  })
+
+  it('DCK-32: the own preference wins on own cards, the server printing on the opponent\'s', () => {
     setCardArtPreference('Lightning Bolt', 'LEA', '161')
-    const mine = { name: 'Lightning Bolt', expansionSetCode: 'M10', cardNumber: '146' } as CardView
-    const rivals = { name: 'Lightning Bolt', expansionSetCode: '2XM', cardNumber: '130' } as CardView
+    const mine = { id: 'c-mine', name: 'Lightning Bolt', expansionSetCode: 'M10', cardNumber: '146' } as CardView
+    const rivals = { id: 'c-rival', name: 'Lightning Bolt', expansionSetCode: '2XM', cardNumber: '130' } as CardView
+    noteGameForArt({
+      myPlayerId: 'me',
+      myHand: { 'c-mine': mine },
+      players: [
+        { playerId: 'me', battlefield: {}, graveyard: {}, exile: {}, sideboard: {}, commandList: [] },
+        { playerId: 'opp', battlefield: { 'c-rival': rivals }, graveyard: {}, exile: {}, sideboard: {}, commandList: [] },
+      ],
+      opponentHands: {},
+      watchedHands: {},
+      stack: {},
+    } as unknown as GameView)
     expect(cardKey(mine)).toBe('LEA/161')
-    expect(cardKey(rivals)).toBe('LEA/161')
+    expect(cardKey(rivals)).toBe('2XM/130')
+  })
+
+  it('DCK-32: outside a game the preference still applies to every copy', () => {
+    setCardArtPreference('Lightning Bolt', 'LEA', '161')
+    const pick = { id: 'p1', name: 'Lightning Bolt', expansionSetCode: '2XM', cardNumber: '130' } as CardView
+    expect(cardKey(pick)).toBe('LEA/161')
   })
 
   it('no aplica a tokens ni a cartas boca abajo', () => {
